@@ -8,7 +8,6 @@ import sqlite3
 import os
 import av
 import plotly.express as px
-import matplotlib.pyplot as plt
 from PIL import Image
 from datetime import datetime
 from streamlit_webrtc import webrtc_streamer, VideoProcessorBase, WebRtcMode
