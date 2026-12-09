@@ -3,7 +3,9 @@ opencv-python-headless
 requests
 numpy
 pandas
+av
 plotly
 Pillow
 streamlit-webrtc
-av
+deepface
+tf-keras
