@@ -14,13 +14,13 @@ from streamlit_webrtc import webrtc_streamer, VideoProcessorBase, WebRtcMode
 
 # ==========================================
 # 1. CONFIGURATION & DIRECTORY SETUP
-# Is URL ko naye format par update karein
-API_URL = "https://shumaschohan-safeguard-ai.hf.space/predict"
+# ==========================================
+API_URL = "https://shumaschohan-safeguard-ai.hf.space/predict/"
 N8N_URL = "https://eom4pk834n2y9tj.m.pipedream.net"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 FACES_DB = os.path.join(BASE_DIR, "worker_faces")
+DB_PATH = os.path.join(BASE_DIR, "safety_violations.db")
 
-# Ensure folder exists and handle potential file/folder conflicts
 if os.path.exists(FACES_DB):
     if not os.path.isdir(FACES_DB):
         os.remove(FACES_DB)
@@ -32,7 +32,7 @@ else:
 # 2. DATABASE MANAGEMENT
 # ==========================================
 def init_db():
-    conn = sqlite3.connect("safety_violations.db")
+    conn = sqlite3.connect(DB_PATH)
     conn.execute('''CREATE TABLE IF NOT EXISTS violations
                     (id INTEGER PRIMARY KEY AUTOINCREMENT,
                     timestamp TEXT, type TEXT, status TEXT,
@@ -57,7 +57,7 @@ def get_registered_workers():
 # ==========================================
 def identify_worker(face_img):
     try:
-        from deepface import DeepFace # Importing here as per user logic
+        from deepface import DeepFace
         if not os.path.exists(FACES_DB) or not os.listdir(FACES_DB):
             return "Unknown_N/A"
 
@@ -85,10 +85,10 @@ def save_to_report(v_type, v_conf, is_unsafe, worker_info, user_email):
     if not is_unsafe:
         return
     try:
-        name, wid = worker_info.split("_") if "_" in worker_info else (worker_info, "N/A")
+        name, wid = worker_info.split("_", 1) if "_" in worker_info else (worker_info, "N/A")
         clean_eq = v_type.lower().replace("no", "").replace("-", "").strip().capitalize()
 
-        conn = sqlite3.connect("safety_violations.db")
+        conn = sqlite3.connect(DB_PATH)
         conn.execute('''
             INSERT INTO violations
             (timestamp, type, status, equipment, worker_name, worker_id, confidence)
@@ -111,24 +111,29 @@ def save_to_report(v_type, v_conf, is_unsafe, worker_info, user_email):
     except Exception as e:
         print("DB Error:", e)
 
-
-def run_detection(frame, user_email):
+def run_detection(frame, user_email, show_ui_msg=False):
     try:
         _, img_encoded = cv2.imencode('.jpg', frame)
-        # Timeout barha dein taake heavy models ko time mile
-        response = requests.post(API_URL, files={'file': img_encoded.tobytes()}, timeout=10)
-        
-        # Agar status 200 nahi hai, toh masla API endpoint ka hai
+        response = requests.post(
+            API_URL,
+            files={'file': ('image.jpg', img_encoded.tobytes(), 'image/jpeg')},
+            timeout=30
+        )
+
         if response.status_code != 200:
-            print(f"Error: Status Code {response.status_code}")
+            err_msg = f"Backend API Error: Status {response.status_code}"
+            print(err_msg)
+            if show_ui_msg:
+                st.error(err_msg)
             return frame
 
         data = response.json()
         detections = data.get('detections', [])
 
-        # Agar backend se empty list aa rahi hai
         if not detections:
             print("No objects detected by backend.")
+            if show_ui_msg:
+                st.info("Is image mein koi violation ya object detect nahi hua.")
 
         for det in detections:
             label, conf = det['class'], det['conf']
@@ -137,8 +142,8 @@ def run_detection(frame, user_email):
 
             worker_info = "Unknown_N/A"
             if is_unsafe:
-                y1_pad, y2_pad = max(0, y1-20), min(frame.shape[0], y2+20)
-                x1_pad, x2_pad = max(0, x1-20), min(frame.shape[1], x2+20)
+                y1_pad, y2_pad = max(0, y1 - 20), min(frame.shape[0], y2 + 20)
+                x1_pad, x2_pad = max(0, x1 - 20), min(frame.shape[1], x2 + 20)
                 face_crop = frame[y1_pad:y2_pad, x1_pad:x2_pad]
 
                 if face_crop.size > 0:
@@ -148,20 +153,24 @@ def run_detection(frame, user_email):
 
             color = (0, 0, 255) if is_unsafe else (0, 255, 0)
             cv2.rectangle(frame, (x1, y1), (x2, y2), color, 3)
-            cv2.putText(frame, f"{worker_info.split('_')[0]}: {label}", (x1, y1-10), 
+            cv2.putText(frame, f"{worker_info.split('_')[0]}: {label} ({conf:.2f})", (x1, max(20, y1 - 10)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
-    except:
-        pass
+    except Exception as e:
+        print(f"Detection Error: {e}")
+        if show_ui_msg:
+            st.error(f"Detection Error: {e}")
     return frame
+
 # ==========================================
 # 4. VIDEO PROCESSING CLASS
 # ==========================================
 class VideoProcessor(VideoProcessorBase):
     def __init__(self, email):
         self.email = email
+
     def recv(self, frame):
         img = frame.to_ndarray(format="bgr24")
-        img = run_detection(img, self.email)
+        img = run_detection(img, self.email, show_ui_msg=False)
         return av.VideoFrame.from_ndarray(img, format="bgr24")
 
 # ==========================================
@@ -177,7 +186,7 @@ with st.sidebar:
 # --- ANALYTICS PAGE ---
 if menu == "📊 Analytics":
     st.header("📊 Real-Time Safety Dashboard")
-    conn = sqlite3.connect("safety_violations.db")
+    conn = sqlite3.connect(DB_PATH)
     df = pd.read_sql_query("SELECT * FROM violations", conn)
     conn.close()
 
@@ -193,7 +202,7 @@ if menu == "📊 Analytics":
     if not df.empty:
         df['timestamp'] = pd.to_datetime(df['timestamp'])
         st.subheader("📈 Hourly Violation Trend")
-        trend_df = df.resample('H', on='timestamp').count()['id'].reset_index()
+        trend_df = df.resample('h', on='timestamp').count()['id'].reset_index()
         fig_line = px.area(trend_df, x='timestamp', y='id', labels={'id': 'Violations'}, template="plotly_dark", color_discrete_sequence=['#FF4B4B'])
         st.plotly_chart(fig_line, use_container_width=True)
 
@@ -237,27 +246,30 @@ elif menu == "👤 Worker Database":
         with st.container(border=True):
             new_name = st.text_input("Full Name", placeholder="e.g. Ahmad Ali")
             new_id = st.text_input("Worker ID", placeholder="e.g. W-405")
-            tab_upload, tab_camera = st.tabs(["📁 Upload Photo", "📸 Camera Registration"])
+            reg_mode = st.radio("Photo Method", ["📁 Upload Photo", "📸 Camera Registration"], horizontal=True)
             img_input = None
 
-            with tab_upload:
+            if reg_mode == "📁 Upload Photo":
                 st.session_state.cam_started = False
                 img_file = st.file_uploader("Select worker image", type=['jpg', 'jpeg', 'png'], key="file_reg")
-                if img_file: img_input = img_file
-
-            with tab_camera:
+                if img_file:
+                    img_input = img_file
+            else:
                 c1, c2 = st.columns(2)
-                if c1.button("🎥 Start Camera", use_container_width=True): st.session_state.cam_started = True
+                if c1.button("🎥 Start Camera", use_container_width=True):
+                    st.session_state.cam_started = True
                 if c2.button("🛑 Stop Camera", use_container_width=True):
                     st.session_state.cam_started = False
                     st.rerun()
                 if st.session_state.cam_started:
                     cam_file = st.camera_input("Capture worker face", key="worker_cam")
-                    if cam_file: img_input = cam_file
+                    if cam_file:
+                        img_input = cam_file
 
             st.markdown("---")
             if st.button("🚀 Complete Registration", use_container_width=True, type="primary"):
                 if new_name and new_id and img_input:
+                    os.makedirs(FACES_DB, exist_ok=True)
                     clean_name = new_name.strip().replace(" ", "_")
                     save_path = os.path.join(FACES_DB, f"{clean_name}_{new_id.strip()}.jpg")
                     try:
@@ -265,12 +277,14 @@ elif menu == "👤 Worker Database":
                             img = Image.open(img_input).convert("RGB")
                             img.save(save_path)
                             for f in os.listdir(FACES_DB):
-                                if f.endswith(".pkl"): os.remove(os.path.join(FACES_DB, f))
+                                if f.endswith(".pkl"):
+                                    os.remove(os.path.join(FACES_DB, f))
                             st.session_state.cam_started = False
-                            st.toast(f"Success! {new_name} registered.", icon="✅")
+                            st.success(f"Success! {new_name} registered.")
                             time.sleep(1)
                             st.rerun()
-                    except Exception as e: st.error(f"Save failed: {e}")
+                    except Exception as e:
+                        st.error(f"Save failed: {e}")
                 else:
                     st.warning("⚠️ Please provide Name, ID, and a Photo.")
 
@@ -292,13 +306,22 @@ elif menu == "👤 Worker Database":
                             c_name.markdown(f"**👤 {display_name}**")
                             if c_del.button("🗑️", key=f"del_{f}"):
                                 os.remove(os.path.join(FACES_DB, f))
+                                for pkl_f in os.listdir(FACES_DB):
+                                    if pkl_f.endswith(".pkl"):
+                                        os.remove(os.path.join(FACES_DB, pkl_f))
                                 st.rerun()
                             st.divider()
 
 # --- LIVE MONITORING PAGE ---
 elif menu == "🎥 Live Monitoring":
     st.header("🎥 Live Feed")
-    rtc_config = {"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}, {"urls": ["stun:stun1.l.google.com:19302"]}, {"urls": ["stun:stun2.l.google.com:19302"]}]}
+    rtc_config = {
+        "iceServers": [
+            {"urls": ["stun:stun.l.google.com:19302"]},
+            {"urls": ["stun:stun1.l.google.com:19302"]},
+            {"urls": ["stun:stun2.l.google.com:19302"]}
+        ]
+    }
     webrtc_streamer(
         key=f"live-monitoring-{target_email}",
         mode=WebRtcMode.SENDRECV,
@@ -310,11 +333,15 @@ elif menu == "🎥 Live Monitoring":
 
 # --- BATCH PROCESSING PAGE ---
 elif menu == "📁 Batch Processing":
-    st.header("Batch Detection")
-    files = st.file_uploader("Upload", accept_multiple_files=True, key="batch_upload")
+    st.header("📁 Batch Detection")
+    files = st.file_uploader("Upload Images", type=['jpg', 'jpeg', 'png'], accept_multiple_files=True, key="batch_upload")
     if files:
         for file in files:
-            bytes_data = np.asarray(bytearray(file.read()), dtype=np.uint8)
-            frame = cv2.imdecode(bytes_data, 1)
-            result = run_detection(frame, target_email)
-            st.image(cv2.cvtColor(result, cv2.COLOR_BGR2RGB))
+            with st.spinner(f"Analyzing {file.name}..."):
+                bytes_data = np.asarray(bytearray(file.read()), dtype=np.uint8)
+                frame = cv2.imdecode(bytes_data, 1)
+                if frame is not None:
+                    result = run_detection(frame, target_email, show_ui_msg=True)
+                    st.image(cv2.cvtColor(result, cv2.COLOR_BGR2RGB), caption=file.name, use_container_width=True)
+                else:
+                    st.error(f"Could not read image: {file.name}")
