@@ -350,182 +350,49 @@ elif menu == "👤 Worker Database":
 # --- LIVE MONITORING PAGE ---
 # --- LIVE MONITORING PAGE ---
 # --- LIVE MONITORING PAGE ---
+# --- LIVE MONITORING PAGE ---
 elif menu == "🎥 Live Monitoring":
-    st.header("🎥 Real-Time Live Monitoring")
-    st.caption("Continuous live camera stream — bina kisi STUN/TURN error ke direct browser se Hugging Face AI API par detect karta hai.")
+    st.header("🎥 Live Safety Monitoring & Worker Identification")
+    st.caption("Camera se live frame capture karein — DeepFace worker ko pehchanega aur Analytics graphs automatically update honge.")
 
-    live_html = f"""
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <style>
-        body {{
-          margin: 0;
-          padding: 10px;
-          background: transparent;
-          font-family: sans-serif;
-          color: #fff;
-          text-align: center;
-        }}
-        .controls {{
-          margin-bottom: 12px;
-        }}
-        button {{
-          padding: 10px 20px;
-          font-size: 15px;
-          font-weight: bold;
-          border: none;
-          border-radius: 8px;
-          cursor: pointer;
-          margin: 0 6px;
-        }}
-        #startBtn {{ background-color: #28a745; color: white; }}
-        #stopBtn {{ background-color: #dc3545; color: white; }}
-        #status {{
-          margin: 8px 0;
-          font-size: 14px;
-          color: #ffd700;
-        }}
-        .container {{
-          position: relative;
-          display: inline-block;
-          max-width: 100%;
-          border: 2px solid #444;
-          border-radius: 10px;
-          overflow: hidden;
-          background: #000;
-        }}
-        video {{
-          display: block;
-          width: 640px;
-          max-width: 100%;
-          height: auto;
-        }}
-        canvas {{
-          position: absolute;
-          top: 0;
-          left: 0;
-          width: 100%;
-          height: 100%;
-          pointer-events: none;
-        }}
-      </style>
-    </head>
-    <body>
-      <div class="controls">
-        <button id="startBtn" onclick="startCamera()">▶ Start Live Detection</button>
-        <button id="stopBtn" onclick="stopCamera()">⏹ Stop</button>
-      </div>
-      <div id="status">Camera is off —Press Start </div>
-      <div class="container">
-        <video id="video" autoplay playsinline muted></video>
-        <canvas id="overlay"></canvas>
-      </div>
+    col_cam, col_res = st.columns([1, 1])
 
-      <script>
-        const API_URL = "{API_URL}";
-        const video = document.getElementById("video");
-        const overlay = document.getElementById("overlay");
-        const ctx = overlay.getContext("2d");
-        const statusEl = document.getElementById("status");
+    with col_cam:
+        cam_img = st.camera_input("📸 Live Camera (Detection ke liye 'Take Photo' dabayein)", key="live_cam")
 
-        let stream = null;
-        let intervalId = null;
-        let isProcessing = false;
+    with col_res:
+        if cam_img is not None:
+            with st.spinner("🔍 AI PPE, Worker Face aur Violation Log process kar raha hai..."):
+                bytes_data = np.asarray(bytearray(cam_img.getvalue()), dtype=np.uint8)
+                frame = cv2.imdecode(bytes_data, 1)
 
-        async function startCamera() {{
-          try {{
-            stream = await navigator.mediaDevices.getUserMedia({{ video: true, audio: false }});
-            video.srcObject = stream;
-            statusEl.innerText = "🟢 Live camera started — detecting...";
-            
-            video.onloadedmetadata = () => {{
-              overlay.width = video.videoWidth;
-              overlay.height = video.videoHeight;
-            }};
+                if frame is not None:
+                    # Yeh function: API Detection + DeepFace + SQLite DB Save + Email Alert sab karega!
+                    result = run_detection(frame, target_email, show_ui_msg=True)
+                    st.image(
+                        cv2.cvtColor(result, cv2.COLOR_BGR2RGB),
+                        caption="Live Detection Result (Worker Identified & Logged)",
+                        use_container_width=True
+                    )
+                else:
+                    st.error("Camera frame read nahi ho saka. Dobara try karein.")
+        else:
+            st.info("👈 Left side se photo capture karein. Result aur violation log yahan show hoga.")
 
-            // Har 1.5 second baad frame API par bhejein
-            intervalId = setInterval(sendFrame, 1500);
-          }} catch (err) {{
-            statusEl.innerText = "❌ Camera error: " + err.message;
-          }}
-        }}
-
-        function stopCamera() {{
-          if (intervalId) {{
-            clearInterval(intervalId);
-            intervalId = null;
-          }}
-          if (stream) {{
-            stream.getTracks().forEach(t => t.stop());
-            stream = null;
-          }}
-          ctx.clearRect(0, 0, overlay.width, overlay.height);
-          statusEl.innerText = "Camera band hai";
-        }}
-
-        function sendFrame() {{
-          if (!stream || isProcessing || video.videoWidth === 0) return;
-          isProcessing = true;
-
-          const tempCanvas = document.createElement("canvas");
-          tempCanvas.width = video.videoWidth;
-          tempCanvas.height = video.videoHeight;
-          const tempCtx = tempCanvas.getContext("2d");
-          tempCtx.drawImage(video, 0, 0, tempCanvas.width, tempCanvas.height);
-
-          tempCanvas.toBlob(async (blob) => {{
-            if (!blob) {{
-              isProcessing = false;
-              return;
-            }}
-            const formData = new FormData();
-            formData.append("file", blob, "frame.jpg");
-
-            try {{
-              const res = await fetch(API_URL, {{
-                method: "POST",
-                body: formData
-              }});
-              if (!res.ok) throw new Error("HTTP " + res.status);
-              const data = await res.json();
-              drawBoxes(data.detections || []);
-              statusEl.innerText = `🟢 Live | Detected objects: ${{(data.detections || []).length}}`;
-            }} catch (e) {{
-              statusEl.innerText = "⚠️ API wait/error: " + e.message;
-            }} finally {{
-              isProcessing = false;
-            }}
-          }}, "image/jpeg", 0.7);
-        }}
-
-        function drawBoxes(detections) {{
-          ctx.clearRect(0, 0, overlay.width, overlay.height);
-          detections.forEach(det => {{
-            const [x1, y1, x2, y2] = det.bbox;
-            const label = det.class;
-            const conf = (det.conf * 100).toFixed(0);
-            const isUnsafe = /no|missing|unsafe/i.test(label);
-            const color = isUnsafe ? "#FF3B30" : "#28CD41";
-
-            ctx.strokeStyle = color;
-            ctx.lineWidth = 4;
-            ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
-
-            const text = `${{label}} (${{conf}}%)`;
-            ctx.font = "bold 18px sans-serif";
-            const textWidth = ctx.measureText(text).width;
-            ctx.fillStyle = color;
-            ctx.fillRect(x1, Math.max(0, y1 - 26), textWidth + 12, 26);
-            ctx.fillStyle = "#FFFFFF";
-            ctx.fillText(text, x1 + 6, Math.max(19, y1 - 6));
-          }});
-        }}
-      </script>
-    </body>
-    </html>
-    """
-    components.html(live_html, height=580)
+    # Live Recent Logs directly below camera (taake foran confirm ho ke graphs update ho rahe hain)
+    st.markdown("---")
+    st.subheader("📋 Recent Live Violations (DB Updated)")
+    conn = sqlite3.connect(DB_PATH)
+    recent_df = pd.read_sql_query(
+        "SELECT timestamp, worker_name, worker_id, equipment, confidence FROM violations ORDER BY id DESC LIMIT 5",
+        conn
+    )
+    conn.close()
+    if not recent_df.empty:
+        st.dataframe(recent_df, use_container_width=True)
+        st.success("✅ **Analytics** tab mein jakar updated graphs aur charts dekh sakte hain!")
+    else:
+        st.caption("Abhi tak koi violation log nahi hui hai.")
 
 # --- BATCH PROCESSING PAGE ---
 elif menu == "📁 Batch Processing":
