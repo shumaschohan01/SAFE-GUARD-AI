@@ -10,7 +10,12 @@ import av
 import plotly.express as px
 from PIL import Image
 from datetime import datetime
-from streamlit_webrtc import webrtc_streamer, VideoProcessorBase, WebRtcMode
+from streamlit_webrtc import (
+    webrtc_streamer,
+    VideoProcessorBase,
+    WebRtcMode,
+    RTCConfiguration,
+)
 
 # ==========================================
 # 1. CONFIGURATION & DIRECTORY SETUP
@@ -162,15 +167,44 @@ def run_detection(frame, user_email, show_ui_msg=False):
     return frame
 
 # ==========================================
-# 4. VIDEO PROCESSING CLASS
+# 4. VIDEO PROCESSING CLASS (OPTIMIZED)
 # ==========================================
 class VideoProcessor(VideoProcessorBase):
-    def __init__(self, email):
-        self.email = email
+    def __init__(self):
+        self.email = ""
+        self.last_check = 0
+        self.last_detections = []
+        self.check_interval = 1.5  # Har 1.5 second baad API call karega
 
     def recv(self, frame):
         img = frame.to_ndarray(format="bgr24")
-        img = run_detection(img, self.email, show_ui_msg=False)
+        now = time.time()
+
+        # Har frame par API call nahi karega (stream freeze hone se bachane ke liye)
+        if now - self.last_check > self.check_interval:
+            self.last_check = now
+            try:
+                _, img_encoded = cv2.imencode('.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+                response = requests.post(
+                    API_URL,
+                    files={'file': ('image.jpg', img_encoded.tobytes(), 'image/jpeg')},
+                    timeout=5
+                )
+                if response.status_code == 200:
+                    self.last_detections = response.json().get('detections', [])
+            except Exception as e:
+                print(f"Live API Error: {e}")
+
+        # Cached bounding boxes har frame par smoothly draw honge
+        for det in self.last_detections:
+            label, conf = det['class'], det['conf']
+            x1, y1, x2, y2 = map(int, det['bbox'])
+            is_unsafe = any(w in label.lower() for w in ["no", "missing", "unsafe"])
+            color = (0, 0, 255) if is_unsafe else (0, 255, 0)
+            cv2.rectangle(img, (x1, y1), (x2, y2), color, 3)
+            cv2.putText(img, f"{label} ({conf:.2f})", (x1, max(20, y1 - 10)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+
         return av.VideoFrame.from_ndarray(img, format="bgr24")
 
 # ==========================================
@@ -315,21 +349,33 @@ elif menu == "👤 Worker Database":
 # --- LIVE MONITORING PAGE ---
 elif menu == "🎥 Live Monitoring":
     st.header("🎥 Live Feed")
-    rtc_config = {
-        "iceServers": [
-            {"urls": ["stun:stun.l.google.com:19302"]},
-            {"urls": ["stun:stun1.l.google.com:19302"]},
-            {"urls": ["stun:stun2.l.google.com:19302"]}
-        ]
-    }
-    webrtc_streamer(
-        key=f"live-monitoring-{target_email}",
+
+    # STUN servers (aur TURN server agar Streamlit Secrets mein added ho)
+    ice_servers = [
+        {"urls": ["stun:stun.l.google.com:19302"]},
+        {"urls": ["stun:stun1.l.google.com:19302"]},
+        {"urls": ["stun:stun2.l.google.com:19302"]},
+    ]
+    if "TURN_URL" in st.secrets:
+        ice_servers.append({
+            "urls": [st.secrets["TURN_URL"]],
+            "username": st.secrets["TURN_USERNAME"],
+            "credential": st.secrets["TURN_PASSWORD"],
+        })
+
+    rtc_config = RTCConfiguration({"iceServers": ice_servers})
+
+    ctx = webrtc_streamer(
+        key="live-monitoring",  # Fixed key taake email type karne par reset na ho
         mode=WebRtcMode.SENDRECV,
-        video_processor_factory=lambda: VideoProcessor(target_email),
+        video_processor_factory=VideoProcessor,
         rtc_configuration=rtc_config,
         media_stream_constraints={"video": True, "audio": False},
-        async_processing=True
+        async_processing=True,
     )
+
+    if ctx.video_processor:
+        ctx.video_processor.email = target_email
 
 # --- BATCH PROCESSING PAGE ---
 elif menu == "📁 Batch Processing":
