@@ -347,35 +347,27 @@ elif menu == "👤 Worker Database":
                             st.divider()
 
 # --- LIVE MONITORING PAGE ---
+# --- LIVE MONITORING PAGE ---
 elif menu == "🎥 Live Monitoring":
-    st.header("🎥 Live Feed")
+    st.header("🎥 Live Safety Monitoring")
+    st.caption("Camera se live frame capture karein — bina kisi STUN/TURN connection error ke har network par kaam karta hai.")
 
-    # STUN servers (aur TURN server agar Streamlit Secrets mein added ho)
-    ice_servers = [
-        {"urls": ["stun:stun.l.google.com:19302"]},
-        {"urls": ["stun:stun1.l.google.com:19302"]},
-        {"urls": ["stun:stun2.l.google.com:19302"]},
-    ]
-    if "TURN_URL" in st.secrets:
-        ice_servers.append({
-            "urls": [st.secrets["TURN_URL"]],
-            "username": st.secrets["TURN_USERNAME"],
-            "credential": st.secrets["TURN_PASSWORD"],
-        })
+    cam_img = st.camera_input("📸 Camera ready hai — detection ke liye 'Take Photo' par click karein", key="live_cam")
 
-    rtc_config = RTCConfiguration({"iceServers": ice_servers})
+    if cam_img is not None:
+        with st.spinner("🔍 AI PPE aur Worker Face detect kar raha hai..."):
+            bytes_data = np.asarray(bytearray(cam_img.getvalue()), dtype=np.uint8)
+            frame = cv2.imdecode(bytes_data, 1)
 
-    ctx = webrtc_streamer(
-        key="live-monitoring",  # Fixed key taake email type karne par reset na ho
-        mode=WebRtcMode.SENDRECV,
-        video_processor_factory=VideoProcessor,
-        rtc_configuration=rtc_config,
-        media_stream_constraints={"video": True, "audio": False},
-        async_processing=True,
-    )
-
-    if ctx.video_processor:
-        ctx.video_processor.email = target_email
+            if frame is not None:
+                result = run_detection(frame, target_email, show_ui_msg=True)
+                st.image(
+                    cv2.cvtColor(result, cv2.COLOR_BGR2RGB),
+                    caption="Detection Result",
+                    use_container_width=True
+                )
+            else:
+                st.error("Camera image read nahi ho saki. Dobara try karein.")
 
 # --- BATCH PROCESSING PAGE ---
 elif menu == "📁 Batch Processing":
