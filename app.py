@@ -416,7 +416,7 @@ elif menu == "🎥 Live Monitoring":
         <button id="startBtn" onclick="startCamera()">▶ Start Live Detection</button>
         <button id="stopBtn" onclick="stopCamera()">⏹ Stop</button>
       </div>
-      <div id="status">Camera band hai — Start dabayein</div>
+      <div id="status">Camera is off —Press Start </div>
       <div class="container">
         <video id="video" autoplay playsinline muted></video>
         <canvas id="overlay"></canvas>
@@ -437,7 +437,7 @@ elif menu == "🎥 Live Monitoring":
           try {{
             stream = await navigator.mediaDevices.getUserMedia({{ video: true, audio: false }});
             video.srcObject = stream;
-            statusEl.innerText = "🟢 Live camera chalu hai — detection ho rahi hai...";
+            statusEl.innerText = "🟢 Live camera started — detecting...";
             
             video.onloadedmetadata = () => {{
               overlay.width = video.videoWidth;
