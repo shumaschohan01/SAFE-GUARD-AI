@@ -10,12 +10,7 @@ import av
 import plotly.express as px
 from PIL import Image
 from datetime import datetime
-from streamlit_webrtc import (
-    webrtc_streamer,
-    VideoProcessorBase,
-    WebRtcMode,
-    RTCConfiguration,
-)
+from streamlit_webrtc import webrtc_streamer, VideoProcessorBase, WebRtcMode
 
 # ==========================================
 # 1. CONFIGURATION & DIRECTORY SETUP
@@ -167,44 +162,15 @@ def run_detection(frame, user_email, show_ui_msg=False):
     return frame
 
 # ==========================================
-# 4. VIDEO PROCESSING CLASS (OPTIMIZED)
+# 4. VIDEO PROCESSING CLASS
 # ==========================================
 class VideoProcessor(VideoProcessorBase):
-    def __init__(self):
-        self.email = ""
-        self.last_check = 0
-        self.last_detections = []
-        self.check_interval = 1.5  # Har 1.5 second baad API call karega
+    def __init__(self, email):
+        self.email = email
 
     def recv(self, frame):
         img = frame.to_ndarray(format="bgr24")
-        now = time.time()
-
-        # Har frame par API call nahi karega (stream freeze hone se bachane ke liye)
-        if now - self.last_check > self.check_interval:
-            self.last_check = now
-            try:
-                _, img_encoded = cv2.imencode('.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
-                response = requests.post(
-                    API_URL,
-                    files={'file': ('image.jpg', img_encoded.tobytes(), 'image/jpeg')},
-                    timeout=5
-                )
-                if response.status_code == 200:
-                    self.last_detections = response.json().get('detections', [])
-            except Exception as e:
-                print(f"Live API Error: {e}")
-
-        # Cached bounding boxes har frame par smoothly draw honge
-        for det in self.last_detections:
-            label, conf = det['class'], det['conf']
-            x1, y1, x2, y2 = map(int, det['bbox'])
-            is_unsafe = any(w in label.lower() for w in ["no", "missing", "unsafe"])
-            color = (0, 0, 255) if is_unsafe else (0, 255, 0)
-            cv2.rectangle(img, (x1, y1), (x2, y2), color, 3)
-            cv2.putText(img, f"{label} ({conf:.2f})", (x1, max(20, y1 - 10)),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
-
+        img = run_detection(img, self.email, show_ui_msg=False)
         return av.VideoFrame.from_ndarray(img, format="bgr24")
 
 # ==========================================
@@ -347,183 +313,23 @@ elif menu == "👤 Worker Database":
                             st.divider()
 
 # --- LIVE MONITORING PAGE ---
-# --- LIVE MONITORING PAGE ---
 elif menu == "🎥 Live Monitoring":
-    st.header("🎥 Real-Time Live Monitoring")
-    st.caption("Continuous live camera stream — bina kisi STUN/TURN error ke direct browser se Hugging Face AI API par detect karta hai.")
-
-    live_html = f"""
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <style>
-        body {{
-          margin: 0;
-          padding: 10px;
-          background: transparent;
-          font-family: sans-serif;
-          color: #fff;
-          text-align: center;
-        }}
-        .controls {{
-          margin-bottom: 12px;
-        }}
-        button {{
-          padding: 10px 20px;
-          font-size: 15px;
-          font-weight: bold;
-          border: none;
-          border-radius: 8px;
-          cursor: pointer;
-          margin: 0 6px;
-        }}
-        #startBtn {{ background-color: #28a745; color: white; }}
-        #stopBtn {{ background-color: #dc3545; color: white; }}
-        #status {{
-          margin: 8px 0;
-          font-size: 14px;
-          color: #ffd700;
-        }}
-        .container {{
-          position: relative;
-          display: inline-block;
-          max-width: 100%;
-          border: 2px solid #444;
-          border-radius: 10px;
-          overflow: hidden;
-          background: #000;
-        }}
-        video {{
-          display: block;
-          width: 640px;
-          max-width: 100%;
-          height: auto;
-        }}
-        canvas {{
-          position: absolute;
-          top: 0;
-          left: 0;
-          width: 100%;
-          height: 100%;
-          pointer-events: none;
-        }}
-      </style>
-    </head>
-    <body>
-      <div class="controls">
-        <button id="startBtn" onclick="startCamera()">▶ Start Live Detection</button>
-        <button id="stopBtn" onclick="stopCamera()">⏹ Stop</button>
-      </div>
-      <div id="status">Camera band hai — Start dabayein</div>
-      <div class="container">
-        <video id="video" autoplay playsinline muted></video>
-        <canvas id="overlay"></canvas>
-      </div>
-
-      <script>
-        const API_URL = "{API_URL}";
-        const video = document.getElementById("video");
-        const overlay = document.getElementById("overlay");
-        const ctx = overlay.getContext("2d");
-        const statusEl = document.getElementById("status");
-
-        let stream = null;
-        let intervalId = null;
-        let isProcessing = false;
-
-        async function startCamera() {{
-          try {{
-            stream = await navigator.mediaDevices.getUserMedia({{ video: true, audio: false }});
-            video.srcObject = stream;
-            statusEl.innerText = "🟢 Live camera chalu hai — detection ho rahi hai...";
-            
-            video.onloadedmetadata = () => {{
-              overlay.width = video.videoWidth;
-              overlay.height = video.videoHeight;
-            }};
-
-            // Har 1.5 second baad frame API par bhejein
-            intervalId = setInterval(sendFrame, 1500);
-          }} catch (err) {{
-            statusEl.innerText = "❌ Camera error: " + err.message;
-          }}
-        }}
-
-        function stopCamera() {{
-          if (intervalId) {{
-            clearInterval(intervalId);
-            intervalId = null;
-          }}
-          if (stream) {{
-            stream.getTracks().forEach(t => t.stop());
-            stream = null;
-          }}
-          ctx.clearRect(0, 0, overlay.width, overlay.height);
-          statusEl.innerText = "Camera band hai";
-        }}
-
-        function sendFrame() {{
-          if (!stream || isProcessing || video.videoWidth === 0) return;
-          isProcessing = true;
-
-          const tempCanvas = document.createElement("canvas");
-          tempCanvas.width = video.videoWidth;
-          tempCanvas.height = video.videoHeight;
-          const tempCtx = tempCanvas.getContext("2d");
-          tempCtx.drawImage(video, 0, 0, tempCanvas.width, tempCanvas.height);
-
-          tempCanvas.toBlob(async (blob) => {{
-            if (!blob) {{
-              isProcessing = false;
-              return;
-            }}
-            const formData = new FormData();
-            formData.append("file", blob, "frame.jpg");
-
-            try {{
-              const res = await fetch(API_URL, {{
-                method: "POST",
-                body: formData
-              }});
-              if (!res.ok) throw new Error("HTTP " + res.status);
-              const data = await res.json();
-              drawBoxes(data.detections || []);
-              statusEl.innerText = `🟢 Live | Detected objects: ${{(data.detections || []).length}}`;
-            }} catch (e) {{
-              statusEl.innerText = "⚠️ API wait/error: " + e.message;
-            }} finally {{
-              isProcessing = false;
-            }}
-          }}, "image/jpeg", 0.7);
-        }}
-
-        function drawBoxes(detections) {{
-          ctx.clearRect(0, 0, overlay.width, overlay.height);
-          detections.forEach(det => {{
-            const [x1, y1, x2, y2] = det.bbox;
-            const label = det.class;
-            const conf = (det.conf * 100).toFixed(0);
-            const isUnsafe = /no|missing|unsafe/i.test(label);
-            const color = isUnsafe ? "#FF3B30" : "#28CD41";
-
-            ctx.strokeStyle = color;
-            ctx.lineWidth = 4;
-            ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
-
-            const text = `${{label}} (${{conf}}%)`;
-            ctx.font = "bold 18px sans-serif";
-            const textWidth = ctx.measureText(text).width;
-            ctx.fillStyle = color;
-            ctx.fillRect(x1, Math.max(0, y1 - 26), textWidth + 12, 26);
-            ctx.fillStyle = "#FFFFFF";
-            ctx.fillText(text, x1 + 6, Math.max(19, y1 - 6));
-          }});
-        }}
-      </script>
-    </body>
-    </html>
-    """
-    components.html(live_html, height=580)
+    st.header("🎥 Live Feed")
+    rtc_config = {
+        "iceServers": [
+            {"urls": ["stun:stun.l.google.com:19302"]},
+            {"urls": ["stun:stun1.l.google.com:19302"]},
+            {"urls": ["stun:stun2.l.google.com:19302"]}
+        ]
+    }
+    webrtc_streamer(
+        key=f"live-monitoring-{target_email}",
+        mode=WebRtcMode.SENDRECV,
+        video_processor_factory=lambda: VideoProcessor(target_email),
+        rtc_configuration=rtc_config,
+        media_stream_constraints={"video": True, "audio": False},
+        async_processing=True
+    )
 
 # --- BATCH PROCESSING PAGE ---
 elif menu == "📁 Batch Processing":
